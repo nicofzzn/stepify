@@ -13,6 +13,10 @@ use fundsp::prelude32::*;
 #[derive(Clone, Default)]
 pub struct Meters {
     pub input_peak: f32,
+    /// Peak after the high-pass/EQ filters.
+    pub filtered_peak: f32,
+    /// Peak after compression, before makeup gain.
+    pub compressor_peak: f32,
     pub output_peak: f32,
     pub gain_reduction_db: f32,
     pub underruns: u32,
@@ -150,6 +154,8 @@ impl Processor {
             self.meters.input_peak * self.peak_decay + input_peak * (1.0 - self.peak_decay);
 
         if self.bypass {
+            self.meters.filtered_peak = self.meters.input_peak;
+            self.meters.compressor_peak = self.meters.input_peak;
             self.meters.output_peak = self.meters.input_peak;
             self.meters.gain_reduction_db = 0.0;
             return;
@@ -160,9 +166,17 @@ impl Processor {
         self.filters.tick(&input, &mut filtered);
 
         let (mut filtered_left, mut filtered_right) = (filtered[0], filtered[1]);
+        let filter_peak = filtered_left.abs().max(filtered_right.abs());
+        self.meters.filtered_peak =
+            self.meters.filtered_peak * self.peak_decay + filter_peak * (1.0 - self.peak_decay);
+
         let reduction_db = self
             .compressor
             .process_stereo(&mut filtered_left, &mut filtered_right);
+        let compressor_peak = filtered_left.abs().max(filtered_right.abs());
+        self.meters.compressor_peak = self.meters.compressor_peak * self.peak_decay
+            + compressor_peak * (1.0 - self.peak_decay);
+
         *left = filtered_left * self.makeup_gain;
         *right = filtered_right * self.makeup_gain;
 

@@ -172,6 +172,16 @@ impl eframe::App for StepifyApp {
             if ui.button("Refresh devices").clicked() {
                 self.refresh_devices();
             }
+            if ui.button("Play test tone").clicked() {
+                self.stop();
+                match AudioEngine::play_test_tone(self.settings.output_device_id.clone()) {
+                    Ok(()) => self.status = "Playing 2-second test tone".to_owned(),
+                    Err(error) => {
+                        self.status = "Test tone failed".to_owned();
+                        self.error = Some(error);
+                    }
+                }
+            }
             ui.label(&self.status);
         });
 
@@ -263,21 +273,24 @@ impl eframe::App for StepifyApp {
 
         ui.separator();
         ui.heading("Meters");
+        let dbfs = |peak: f32| 20.0 * peak.max(1e-6).log10();
+        ui.label(format!("Input: {:.1} dBFS", dbfs(self.meters.input_peak)));
         ui.label(format!(
-            "Input peak: {:.1} dBFS",
-            20.0 * self.meters.input_peak.max(1e-6).log10()
+            "After filters: {:.1} dBFS",
+            dbfs(self.meters.filtered_peak)
         ));
         ui.label(format!(
-            "Output peak: {:.1} dBFS",
-            20.0 * self.meters.output_peak.max(1e-6).log10()
+            "After compressor: {:.1} dBFS",
+            dbfs(self.meters.compressor_peak)
         ));
+        ui.label(format!("Output: {:.1} dBFS", dbfs(self.meters.output_peak)));
         ui.label(format!(
             "Gain reduction: {:.1} dB",
             self.meters.gain_reduction_db
         ));
         ui.label(format!("Buffer underruns: {}", self.meters.underruns));
         ui.label(format!(
-            "Frames: {} captured / {} rendered ({} silent)",
+            "Frames processed: {} in / {} out ({} silent)",
             self.meters.input_frames, self.meters.output_frames, self.meters.silent_frames
         ));
     }

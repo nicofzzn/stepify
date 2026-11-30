@@ -16,6 +16,10 @@ impl AudioEngine {
         Err("WASAPI audio is only available on Windows".to_owned())
     }
 
+    pub fn play_test_tone(_output_id: String) -> Result<(), String> {
+        Err("WASAPI audio is only available on Windows".to_owned())
+    }
+
     pub fn update_settings(&self, _settings: &Settings) {}
 
     pub fn meters(&self) -> Meters {

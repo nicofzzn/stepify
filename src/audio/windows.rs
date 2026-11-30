@@ -88,6 +88,70 @@ impl AudioEngine {
         enumerate_devices(Direction::Render)
     }
 
+    /// Play a short 440 Hz tone directly to the selected render device. This
+    /// bypasses capture and DSP, so it isolates output-device problems.
+    pub fn play_test_tone(output_id: String) -> Result<(), String> {
+        validate_output_device(&output_id)?;
+        thread::Builder::new()
+            .name("stepify-test-tone".to_owned())
+            .spawn(move || {
+                let result = (|| -> Result<(), String> {
+                    let _ = wasapi::initialize_mta();
+                    let stream = open_stream(Direction::Render, &output_id)?;
+                    let render = wasapi!(stream.client.get_audiorenderclient());
+                    let prefill = wasapi!(stream.client.get_available_space_in_frames()) as usize;
+                    if prefill > 0 {
+                        let silence = vec![0_u8; prefill * BYTES_PER_FRAME];
+                        wasapi!(render.write_to_device(&silence, None));
+                    }
+                    wasapi!(stream.client.start_stream());
+
+                    let total_frames = SAMPLE_RATE * 2;
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                    let mut raw = vec![0_u8; MAX_RENDER_BLOCK_FRAMES * BYTES_PER_FRAME];
+                    let mut written = 0_usize;
+                    let mut phase = 0.0_f64;
+
+                    while written < total_frames && std::time::Instant::now() < deadline {
+                        if !wait_for_event(&stream.event) {
+                            continue;
+                        }
+                        let available =
+                            wasapi!(stream.client.get_available_space_in_frames()) as usize;
+                        let block = available
+                            .min(MAX_RENDER_BLOCK_FRAMES)
+                            .min(total_frames - written);
+                        if block == 0 {
+                            continue;
+                        }
+                        for index in 0..block {
+                            let value = 0.2
+                                * (std::f64::consts::TAU * 440.0 * phase / SAMPLE_RATE as f64)
+                                    .sin();
+                            phase += 1.0;
+                            let offset = index * BYTES_PER_FRAME;
+                            let sample = value as f32;
+                            raw[offset..offset + 4].copy_from_slice(&sample.to_le_bytes());
+                            raw[offset + 4..offset + 8].copy_from_slice(&sample.to_le_bytes());
+                        }
+                        wasapi!(render.write_to_device(&raw[..block * BYTES_PER_FRAME], None));
+                        written += block;
+                    }
+
+                    let _ = stream.client.stop_stream();
+                    if written < total_frames {
+                        return Err("Test tone timed out".to_owned());
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = result {
+                    eprintln!("stepify: test tone failed: {error}");
+                }
+            })
+            .map(|_| ())
+            .map_err(|error| format!("Failed to start test tone thread: {error}"))
+    }
+
     pub fn start(settings: &Settings) -> Result<Self, String> {
         validate_output_device(&settings.output_device_id)?;
         let shared = Arc::new(Shared::new(settings.clone()));
@@ -493,6 +557,8 @@ fn render_loop(
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         meters.input_peak = source.input_peak;
+        meters.filtered_peak = source.filtered_peak;
+        meters.compressor_peak = source.compressor_peak;
         meters.output_peak = source.output_peak;
         meters.gain_reduction_db = source.gain_reduction_db;
     }
