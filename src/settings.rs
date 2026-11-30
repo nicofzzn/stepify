@@ -56,10 +56,18 @@ impl BufferProfile {
     }
 }
 
+fn default_knee_db() -> f32 {
+    6.0
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CompressorSettings {
     /// Level above which gain reduction starts, in dBFS.
     pub threshold_db: f32,
+    /// Width of the soft transition around the threshold, in dB. Zero is a
+    /// hard knee; larger values ease compression in gradually.
+    #[serde(default = "default_knee_db")]
+    pub knee_db: f32,
     /// 1.0 disables compression, 4.0 is already strong.
     pub ratio: f32,
     pub attack_ms: f32,
@@ -115,6 +123,7 @@ impl Settings {
             ],
             compressor: CompressorSettings {
                 threshold_db: 0.0,
+                knee_db: 0.0,
                 ratio: 1.0,
                 attack_ms: 5.0,
                 release_ms: 150.0,
@@ -148,6 +157,7 @@ impl Settings {
             ],
             compressor: CompressorSettings {
                 threshold_db: -24.0,
+                knee_db: 9.0,
                 ratio: 3.0,
                 attack_ms: 5.0,
                 release_ms: 180.0,
@@ -181,6 +191,7 @@ impl Settings {
             ],
             compressor: CompressorSettings {
                 threshold_db: -30.0,
+                knee_db: 6.0,
                 ratio: 4.0,
                 attack_ms: 3.0,
                 release_ms: 120.0,

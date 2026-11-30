@@ -308,6 +308,11 @@ impl StepifyApp {
         );
         changed |= Self::slider_with_help(
             ui,
+            egui::Slider::new(&mut compressor.knee_db, 0.0..=24.0).text("Knee dB"),
+            "Softens the start of compression. 0 dB is a hard knee that switches on abruptly; larger values ease in over a wider range, which sounds more natural and avoids pumping.",
+        );
+        changed |= Self::slider_with_help(
+            ui,
             egui::Slider::new(&mut compressor.ratio, 1.0..=12.0).text("Ratio"),
             "How much compression is applied above the threshold. 1:1 is no compression; 4:1 turns every 4 dB over the threshold into 1 dB of output.",
         );

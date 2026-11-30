@@ -23,7 +23,8 @@ pub struct Meters {
 /// Gain reduction is derived from a shared stereo detector (the louder
 /// channel), so the stereo image does not pump when one side is louder.
 struct Compressor {
-    threshold: f32,
+    threshold_db: f32,
+    knee_db: f32,
     ratio: f32,
     attack_coeff: f32,
     release_coeff: f32,
@@ -38,7 +39,8 @@ impl Compressor {
         let attack = c.attack_ms.max(0.1) / 1000.0;
         let release = c.release_ms.max(0.1) / 1000.0;
         Self {
-            threshold: db_to_linear(c.threshold_db),
+            threshold_db: c.threshold_db,
+            knee_db: c.knee_db.max(0.0),
             ratio: c.ratio.max(1.0),
             attack_coeff: (-1.0 / (sample_rate * attack)).exp(),
             release_coeff: (-1.0 / (sample_rate * release)).exp(),
@@ -57,17 +59,36 @@ impl Compressor {
         };
         self.detector = coeff * self.detector + (1.0 - coeff) * magnitude;
 
-        let over_db = 20.0 * (self.detector / self.threshold).log10();
-        let reduction_db = if over_db > 0.0 {
-            -over_db * (1.0 - 1.0 / self.ratio)
-        } else {
-            0.0
-        };
+        let level_db = 20.0 * self.detector.max(1e-9).log10();
+        let reduction_db = gain_reduction_db(level_db, self.threshold_db, self.knee_db, self.ratio);
         self.gain = db_to_linear(reduction_db);
 
         *left *= self.gain;
         *right *= self.gain;
         reduction_db
+    }
+}
+
+/// Gain reduction in dB for a given input level, using a soft knee.
+///
+/// Below `threshold - knee/2` nothing happens. Above `threshold + knee/2` the
+/// normal ratio applies. In between, a quadratic curve blends smoothly into
+/// the ratio line. A knee of zero gives the classic hard-knee response.
+#[inline]
+fn gain_reduction_db(level_db: f32, threshold_db: f32, knee_db: f32, ratio: f32) -> f32 {
+    let slope = 1.0 - 1.0 / ratio.max(1.0);
+    let over_db = level_db - threshold_db;
+    if knee_db <= 0.0 {
+        return if over_db > 0.0 { -over_db * slope } else { 0.0 };
+    }
+    let half = knee_db * 0.5;
+    if over_db <= -half {
+        0.0
+    } else if over_db >= half {
+        -over_db * slope
+    } else {
+        let x = over_db + half;
+        -slope * x * x / (2.0 * knee_db)
     }
 }
 
@@ -241,6 +262,55 @@ mod tests {
         assert_eq!(soft_clip(0.25), 0.25);
         assert!((0.0..=1.0).contains(&soft_clip(4.0)));
         assert!((-1.0..=0.0).contains(&soft_clip(-4.0)));
+    }
+
+    #[test]
+    fn soft_knee_blends_between_thresholds() {
+        let threshold = -30.0;
+        let knee = 6.0;
+        let ratio = 4.0;
+        let slope = 1.0 - 1.0 / ratio;
+
+        // Outside the knee the response matches the hard-knee line.
+        assert_eq!(gain_reduction_db(-40.0, threshold, knee, ratio), 0.0);
+        let above = threshold + knee * 0.5 + 4.0;
+        assert!(
+            (gain_reduction_db(above, threshold, knee, ratio) + (above - threshold) * slope).abs()
+                < 1e-5
+        );
+
+        // Inside the knee the curve is quadratic and continuous with the edges.
+        let low_edge = threshold - knee * 0.5;
+        let high_edge = threshold + knee * 0.5;
+        assert!(gain_reduction_db(low_edge, threshold, knee, ratio).abs() < 1e-5);
+        assert!(
+            (gain_reduction_db(high_edge, threshold, knee, ratio) + knee * 0.5 * slope).abs()
+                < 1e-5
+        );
+        let centre = gain_reduction_db(threshold, threshold, knee, ratio);
+        assert!((centre + slope * knee / 8.0).abs() < 1e-5);
+
+        // Reduction never decreases as the input gets louder.
+        let mut previous = 0.0;
+        for step in -50..=0 {
+            let reduction = gain_reduction_db(step as f32, threshold, knee, ratio);
+            assert!(reduction <= previous + 1e-6);
+            assert!(reduction <= 0.0);
+            previous = reduction;
+        }
+    }
+
+    #[test]
+    fn zero_knee_is_a_hard_knee() {
+        let threshold = -24.0;
+        let ratio = 8.0;
+        let slope = 1.0 - 1.0 / ratio;
+        assert_eq!(gain_reduction_db(threshold, threshold, 0.0, ratio), 0.0);
+        assert!((gain_reduction_db(threshold + 1.0, threshold, 0.0, ratio) + slope).abs() < 1e-5);
+        assert_eq!(
+            gain_reduction_db(threshold - 1.0, threshold, 0.0, ratio),
+            0.0
+        );
     }
 
     #[test]

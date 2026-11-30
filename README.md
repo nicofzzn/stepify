@@ -125,6 +125,7 @@ popover explaining what the control does and how to tune it.
 | **Band 1/2/3 – Q** | Width of the boost/cut. Low Q affects a wide range; high Q affects a narrow slice and can sound ringy. |
 | **Band 1/2/3 – Gain dB** | Positive values boost, negative values cut. Around ±6 dB is already a strong change. |
 | **Threshold dB** | Level where compression starts. Lower values compress more of the audio; higher values only catch loud peaks. |
+| **Knee dB** | Softens the start of compression. 0 dB is a hard knee; larger values (6–12 dB) ease compression in gradually and sound more natural. |
 | **Ratio** | Amount of compression above the threshold. 1:1 is off; 4:1 turns 4 dB over the threshold into 1 dB out. |
 | **Attack ms** | How fast compression reacts. Short values catch sudden footsteps but can pump; longer values sound smoother. |
 | **Release ms** | How fast compression lets go. Short values can pump; longer values keep quiet details raised longer. |
