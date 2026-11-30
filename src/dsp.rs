@@ -16,6 +16,12 @@ pub struct Meters {
     pub output_peak: f32,
     pub gain_reduction_db: f32,
     pub underruns: u32,
+    /// Frames pulled from the capture ring buffer.
+    pub input_frames: u64,
+    /// Frames written to the render device.
+    pub output_frames: u64,
+    /// Render frames filled with silence because the ring buffer was empty.
+    pub silent_frames: u64,
 }
 
 /// Feed-forward compressor with separate attack/release ballistics.
@@ -194,6 +200,25 @@ mod tests {
             processor.process_stereo(&mut left, &mut right);
             assert!(left.is_finite() && right.is_finite());
         }
+    }
+
+    #[test]
+    fn pass_a_1khz_sine_wave() {
+        let mut processor = Processor::new(&Settings::preset_footsteps());
+        let mut peak = 0.0_f32;
+        for sample in 0..SAMPLE_RATE / 10 {
+            let phase = 2.0 * std::f32::consts::PI * 1000.0 * sample as f32 / SAMPLE_RATE as f32;
+            let value = 0.1 * phase.sin();
+            let (mut left, mut right) = (value, value);
+            processor.process_stereo(&mut left, &mut right);
+            peak = peak.max(left.abs()).max(right.abs());
+        }
+        assert!(peak > 0.01, "1 kHz sine was attenuated to {peak}");
+        assert!(
+            processor.meters().output_peak > 0.01,
+            "output meter stayed at {}",
+            processor.meters().output_peak
+        );
     }
 
     #[test]

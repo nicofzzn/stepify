@@ -22,5 +22,9 @@ impl AudioEngine {
         Meters::default()
     }
 
+    pub fn runtime_error(&self) -> Option<String> {
+        None
+    }
+
     pub fn stop(&mut self) {}
 }

@@ -7,6 +7,7 @@ pub struct StepifyApp {
     settings: Settings,
     engine: Option<AudioEngine>,
     error: Option<String>,
+    runtime_error: Option<String>,
     status: String,
     capture_devices: Vec<DeviceInfo>,
     render_devices: Vec<DeviceInfo>,
@@ -19,6 +20,7 @@ impl StepifyApp {
             settings: Settings::load(),
             engine: None,
             error: None,
+            runtime_error: None,
             status: "Stopped".to_owned(),
             capture_devices: Vec::new(),
             render_devices: Vec::new(),
@@ -48,10 +50,12 @@ impl StepifyApp {
                 self.engine = Some(engine);
                 self.status = "Running".to_owned();
                 self.error = None;
+                self.runtime_error = None;
             }
             Err(error) => {
                 self.status = "Failed to start".to_owned();
                 self.error = Some(error);
+                self.runtime_error = None;
             }
         }
     }
@@ -61,6 +65,7 @@ impl StepifyApp {
             engine.stop();
         }
         self.status = "Stopped".to_owned();
+        self.runtime_error = None;
     }
 
     fn apply(&mut self) {
@@ -147,6 +152,7 @@ impl eframe::App for StepifyApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(engine) = &self.engine {
             self.meters = engine.meters();
+            self.runtime_error = engine.runtime_error();
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
@@ -172,24 +178,35 @@ impl eframe::App for StepifyApp {
         if let Some(error) = &self.error {
             ui.colored_label(egui::Color32::RED, error);
         }
+        if let Some(error) = &self.runtime_error {
+            ui.colored_label(egui::Color32::RED, format!("Audio thread error: {error}"));
+        }
 
         ui.separator();
         let mut changed = ui
             .checkbox(&mut self.settings.enabled, "Processing enabled")
             .changed();
 
-        changed |= Self::ui_device(
+        let input_changed = Self::ui_device(
             ui,
             "Input (VB-CABLE Output)",
             &mut self.settings.input_device_id,
             &self.capture_devices,
         );
-        changed |= Self::ui_device(
+        let output_changed = Self::ui_device(
             ui,
             "Output (headphones)",
             &mut self.settings.output_device_id,
             &self.render_devices,
         );
+        if input_changed || output_changed {
+            self.settings.save();
+            if self.engine.is_some() {
+                // Device ids are only used when streams are opened, so a device
+                // change requires reopening both streams.
+                self.start();
+            }
+        }
 
         ui.separator();
         ui.heading("Presets");
@@ -259,5 +276,9 @@ impl eframe::App for StepifyApp {
             self.meters.gain_reduction_db
         ));
         ui.label(format!("Buffer underruns: {}", self.meters.underruns));
+        ui.label(format!(
+            "Frames: {} captured / {} rendered ({} silent)",
+            self.meters.input_frames, self.meters.output_frames, self.meters.silent_frames
+        ));
     }
 }
