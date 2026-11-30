@@ -86,7 +86,8 @@ impl StepifyApp {
         devices: &[DeviceInfo],
     ) -> bool {
         let mut selected = value.clone();
-        let changed = egui::ComboBox::from_label(label)
+        let mut device_clicked = false;
+        egui::ComboBox::from_label(label)
             .width(320.0)
             .selected_text(if selected.is_empty() {
                 "Default device".to_owned()
@@ -98,20 +99,22 @@ impl StepifyApp {
                     .unwrap_or_else(|| format!("Unknown device: {selected}"))
             })
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut selected, String::new(), "Default device");
+                device_clicked |= ui
+                    .selectable_value(&mut selected, String::new(), "Default device")
+                    .clicked();
                 for device in devices {
                     let text = if device.is_default {
                         format!("{} (default)", device.name)
                     } else {
                         device.name.clone()
                     };
-                    ui.selectable_value(&mut selected, device.id.clone(), text);
+                    device_clicked |= ui
+                        .selectable_value(&mut selected, device.id.clone(), text)
+                        .clicked();
                 }
-            })
-            .response
-            .changed();
+            });
 
-        if changed && selected != *value {
+        if device_clicked && selected != *value {
             *value = selected;
             return true;
         }
