@@ -10,6 +10,17 @@ pub struct DeviceInfo {
     pub is_default: bool,
 }
 
+/// Snapshot of the buffering that contributes to audible latency.
+#[derive(Clone, Debug, Default)]
+pub struct LatencyInfo {
+    pub capture_buffer_ms: f32,
+    pub render_buffer_ms: f32,
+    /// Typical capture + render + small ring-queue delay.
+    pub typical_added_ms: f32,
+    /// Capture + render + a completely full ring buffer.
+    pub worst_case_added_ms: f32,
+}
+
 #[cfg(target_os = "windows")]
 mod windows;
 

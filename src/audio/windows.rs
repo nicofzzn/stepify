@@ -4,9 +4,9 @@
 //! goes to the physical headphones. The app never renders into the cable it
 //! captures from, so there is no feedback loop.
 
-use super::DeviceInfo;
+use super::{DeviceInfo, LatencyInfo};
 use crate::dsp::{Meters, Processor, soft_clip};
-use crate::settings::{SAMPLE_RATE, Settings};
+use crate::settings::{BufferProfile, SAMPLE_RATE, Settings};
 use ringbuf::{HeapCons, HeapProd, HeapRb, traits::*};
 use std::sync::mpsc;
 use std::sync::{
@@ -42,6 +42,8 @@ struct Shared {
     generation: AtomicU64,
     meters: Mutex<Meters>,
     underruns: AtomicU32,
+    capture_buffer_frames: AtomicU32,
+    render_buffer_frames: AtomicU32,
     runtime_error: RwLock<Option<String>>,
 }
 
@@ -52,6 +54,8 @@ impl Shared {
             generation: AtomicU64::new(0),
             meters: Mutex::new(Meters::default()),
             underruns: AtomicU32::new(0),
+            capture_buffer_frames: AtomicU32::new(0),
+            render_buffer_frames: AtomicU32::new(0),
             runtime_error: RwLock::new(None),
         }
     }
@@ -84,14 +88,14 @@ impl AudioEngine {
 
     /// Play a short 440 Hz tone directly to the selected render device. This
     /// bypasses capture and DSP, so it isolates output-device problems.
-    pub fn play_test_tone(output_id: String) -> Result<(), String> {
+    pub fn play_test_tone(output_id: String, profile: BufferProfile) -> Result<(), String> {
         validate_output_device(&output_id)?;
         thread::Builder::new()
             .name("stepify-test-tone".to_owned())
             .spawn(move || {
                 let result = (|| -> Result<(), String> {
                     let _ = wasapi::initialize_mta();
-                    let stream = open_stream(Direction::Render, &output_id)?;
+                    let stream = open_stream(Direction::Render, &output_id, profile)?;
                     let render = wasapi!(stream.client.get_audiorenderclient());
                     let prefill = wasapi!(stream.client.get_available_space_in_frames()) as usize;
                     if prefill > 0 {
@@ -155,6 +159,7 @@ impl AudioEngine {
 
         let input_id = settings.input_device_id.clone();
         let output_id = settings.output_device_id.clone();
+        let buffer_profile = settings.buffer_profile;
 
         let (capture_tx, capture_rx) = mpsc::channel();
         let (render_tx, render_rx) = mpsc::channel();
@@ -164,7 +169,14 @@ impl AudioEngine {
         let capture_thread = thread::Builder::new()
             .name("stepify-capture".to_owned())
             .spawn(move || {
-                if let Err(error) = capture_loop(input_id, producer, capture_tx, &capture_stop) {
+                if let Err(error) = capture_loop(
+                    input_id,
+                    buffer_profile,
+                    producer,
+                    capture_tx,
+                    &capture_stop,
+                    &capture_shared,
+                ) {
                     report_runtime_error(&capture_shared, &format!("Capture: {error}"));
                     capture_stop.store(true, Ordering::Relaxed);
                 }
@@ -176,9 +188,14 @@ impl AudioEngine {
         let render_thread = thread::Builder::new()
             .name("stepify-render".to_owned())
             .spawn(move || {
-                if let Err(error) =
-                    render_loop(output_id, consumer, render_tx, &render_stop, &render_shared)
-                {
+                if let Err(error) = render_loop(
+                    output_id,
+                    buffer_profile,
+                    consumer,
+                    render_tx,
+                    &render_stop,
+                    &render_shared,
+                ) {
                     report_runtime_error(&render_shared, &format!("Render: {error}"));
                     render_stop.store(true, Ordering::Relaxed);
                 }
@@ -243,6 +260,24 @@ impl AudioEngine {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// Estimate the latency added by Stepify from the negotiated WASAPI
+    /// buffers and the ring buffer. DSP itself adds no lookahead.
+    pub fn latency(&self) -> LatencyInfo {
+        let frames_to_ms = |frames: u32| frames as f32 * 1000.0 / SAMPLE_RATE as f32;
+        let capture_buffer_ms =
+            frames_to_ms(self.shared.capture_buffer_frames.load(Ordering::Relaxed));
+        let render_buffer_ms =
+            frames_to_ms(self.shared.render_buffer_frames.load(Ordering::Relaxed));
+        let queued_ms = frames_to_ms(MAX_RENDER_BLOCK_FRAMES as u32);
+        let ring_ms = frames_to_ms(RING_CAPACITY_FRAMES as u32);
+        LatencyInfo {
+            capture_buffer_ms,
+            render_buffer_ms,
+            typical_added_ms: capture_buffer_ms + render_buffer_ms + queued_ms,
+            worst_case_added_ms: capture_buffer_ms + render_buffer_ms + ring_ms,
+        }
     }
 
     pub fn stop(&mut self) {
@@ -362,12 +397,12 @@ struct Stream {
     buffer_frames: u32,
 }
 
-fn open_stream(direction: Direction, id: &str) -> Result<Stream, String> {
+fn open_stream(direction: Direction, id: &str, profile: BufferProfile) -> Result<Stream, String> {
     let enumerator = wasapi!(DeviceEnumerator::new());
     let device = resolve_device(&enumerator, direction, id)?;
     let mut client = wasapi!(device.get_iaudioclient());
     let (default_period, _) = wasapi!(client.get_device_period());
-    let buffer_duration_hns = (default_period * 2).clamp(100_000, 500_000);
+    let buffer_duration_hns = profile.buffer_duration_hns(default_period);
     let format = WaveFormat::new(32, 32, SampleType::Float, SAMPLE_RATE, 2, None);
     let session = if direction == Direction::Capture {
         CAPTURE_SESSION
@@ -403,12 +438,14 @@ fn wait_for_event(event: &wasapi::Handle) -> bool {
 
 fn capture_loop(
     device_id: String,
+    buffer_profile: BufferProfile,
     mut producer: HeapProd<Frame>,
     ready: ReadySender,
     stop: &AtomicBool,
+    shared: &Shared,
 ) -> Result<(), String> {
     let _ = wasapi::initialize_mta();
-    let setup = open_stream(Direction::Capture, &device_id);
+    let setup = open_stream(Direction::Capture, &device_id, buffer_profile);
     let stream = match setup {
         Ok(stream) => stream,
         Err(error) => {
@@ -416,6 +453,9 @@ fn capture_loop(
             return Err(error);
         }
     };
+    shared
+        .capture_buffer_frames
+        .store(stream.buffer_frames, Ordering::Relaxed);
     let capture = wasapi!(stream.client.get_audiocaptureclient());
     let mut raw = vec![0_u8; stream.buffer_frames as usize * BYTES_PER_FRAME];
     wasapi!(stream.client.start_stream());
@@ -452,13 +492,14 @@ fn capture_loop(
 
 fn render_loop(
     device_id: String,
+    buffer_profile: BufferProfile,
     mut consumer: HeapCons<Frame>,
     ready: ReadySender,
     stop: &AtomicBool,
     shared: &Shared,
 ) -> Result<(), String> {
     let _ = wasapi::initialize_mta();
-    let setup = open_stream(Direction::Render, &device_id);
+    let setup = open_stream(Direction::Render, &device_id, buffer_profile);
     let stream = match setup {
         Ok(stream) => stream,
         Err(error) => {
@@ -466,6 +507,9 @@ fn render_loop(
             return Err(error);
         }
     };
+    shared
+        .render_buffer_frames
+        .store(stream.buffer_frames, Ordering::Relaxed);
     let render = wasapi!(stream.client.get_audiorenderclient());
     // WASAPI render streams must be primed before they are started, otherwise
     // the device initially plays whatever was in its buffer.

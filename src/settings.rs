@@ -10,6 +10,52 @@ pub struct BandSettings {
     pub gain_db: f32,
 }
 
+/// WASAPI buffering trade-off. Lower buffer means lower latency but a higher
+/// chance of dropouts if the machine is busy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BufferProfile {
+    LowLatency,
+    #[default]
+    Normal,
+    Stable,
+}
+
+impl BufferProfile {
+    pub const ALL: [Self; 3] = [Self::LowLatency, Self::Normal, Self::Stable];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LowLatency => "Low latency",
+            Self::Normal => "Normal",
+            Self::Stable => "Stable",
+        }
+    }
+
+    pub fn help(self) -> &'static str {
+        match self {
+            Self::LowLatency => {
+                "Smallest WASAPI buffer (~3–10 ms). Lowest delay, but more likely to glitch if the PC is busy."
+            }
+            Self::Normal => {
+                "Balanced WASAPI buffer (~10–50 ms). Recommended for video and casual use."
+            }
+            Self::Stable => {
+                "Largest WASAPI buffer (~30–100 ms). Most resistant to dropouts, but adds noticeable delay."
+            }
+        }
+    }
+
+    /// Convert the device's default period (in 100 ns units) into the buffer
+    /// duration requested from WASAPI.
+    pub fn buffer_duration_hns(self, default_period: i64) -> i64 {
+        match self {
+            Self::LowLatency => default_period.clamp(30_000, 100_000),
+            Self::Normal => default_period.saturating_mul(2).clamp(100_000, 500_000),
+            Self::Stable => default_period.saturating_mul(4).clamp(300_000, 1_000_000),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CompressorSettings {
     /// Level above which gain reduction starts, in dBFS.
@@ -32,6 +78,9 @@ pub struct Settings {
     pub compressor: CompressorSettings,
     /// Gain applied after compression, in dB.
     pub makeup_gain_db: f32,
+    /// Buffer size trade-off. Defaults to Normal for older settings files.
+    #[serde(default)]
+    pub buffer_profile: BufferProfile,
 }
 
 impl Default for Settings {
@@ -71,6 +120,7 @@ impl Settings {
                 release_ms: 150.0,
             },
             makeup_gain_db: 0.0,
+            buffer_profile: BufferProfile::Normal,
         }
     }
 
@@ -174,5 +224,22 @@ mod tests {
     fn presets_are_distinct() {
         assert!(Settings::preset_flat() != Settings::preset_footsteps());
         assert!(Settings::preset_loudness() != Settings::preset_footsteps());
+    }
+
+    #[test]
+    fn buffer_profiles_change_buffer_duration() {
+        let default_period = 100_000;
+        assert_eq!(
+            BufferProfile::LowLatency.buffer_duration_hns(default_period),
+            100_000
+        );
+        assert_eq!(
+            BufferProfile::Normal.buffer_duration_hns(default_period),
+            200_000
+        );
+        assert_eq!(
+            BufferProfile::Stable.buffer_duration_hns(default_period),
+            400_000
+        );
     }
 }

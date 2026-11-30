@@ -119,6 +119,7 @@ popover explaining what the control does and how to tune it.
 | Control | What changing it does |
 | --- | --- |
 | **Processing enabled** | Turns all EQ, compression, and gain on or off. Off passes audio through unchanged. |
+| **Buffer profile** | Low latency (~3–10 ms), Normal (~10–50 ms), or Stable (~30–100 ms). Lower means less delay but more chance of dropouts. Changing it reopens the audio streams. |
 | **High-pass Hz** | Cuts everything below this frequency. Raise it to remove rumble and controller vibration; too high thins bass and footstep body. |
 | **Band 1/2/3 – Hz** | Center frequency of the EQ band. Footsteps usually live between 1.5–8 kHz. |
 | **Band 1/2/3 – Q** | Width of the boost/cut. Low Q affects a wide range; high Q affects a narrow slice and can sound ringy. |
@@ -153,13 +154,37 @@ To reset everything, close Stepify, delete that file, and start it again.
 - **Dropouts**: close other audio-heavy applications, or increase the WASAPI
   buffer duration in `src/audio/windows.rs`.
 
-## Latency notes
+## Latency
 
 Stepify uses event-driven shared-mode WASAPI streams at 48 kHz / stereo f32,
 with automatic format conversion enabled. Capture and render run on separate
-threads with a small lock-free ring buffer between them, so the added latency is
-roughly the WASAPI buffer plus the processing block — a few tens of milliseconds
-on typical hardware.
+threads with a small lock-free ring buffer between them.
+
+The **Latency** section in the app shows an estimate calculated from the buffer
+sizes WASAPI actually negotiated:
+
+```text
+capture_buffer_ms = capture_buffer_frames × 1000 / 48000
+render_buffer_ms  = render_buffer_frames  × 1000 / 48000
+typical_added_ms  = capture_buffer_ms + render_buffer_ms + one processing block
+worst_case_ms     = capture_buffer_ms + render_buffer_ms + full ring buffer
+```
+
+At 48 kHz each processing block is about 10.7 ms and the full ring buffer is
+about 85 ms. The **Buffer profile** setting changes the two WASAPI buffer sizes:
+
+- **Low latency** — about 3–10 ms per buffer. Best for monitoring, but more
+  likely to glitch if the PC is busy.
+- **Normal** — about 10–50 ms per buffer. Recommended for video and casual use.
+- **Stable** — about 30–100 ms per buffer. Most resistant to dropouts.
+
+The DSP filters and compressor are causal and add no lookahead, so the
+EQ/compression settings do not change this estimate.
+
+On typical hardware the added delay is a few tens of milliseconds. This does
+**not** include YouTube/network buffering, video/audio sync in the player, or
+Bluetooth headphone latency. If the delay is noticeable while watching video,
+that is usually from those sources rather than Stepify.
 
 ## Caveats
 

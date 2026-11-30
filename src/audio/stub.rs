@@ -1,5 +1,6 @@
+use super::LatencyInfo;
 use crate::dsp::Meters;
-use crate::settings::Settings;
+use crate::settings::{BufferProfile, Settings};
 
 pub struct AudioEngine;
 
@@ -16,7 +17,7 @@ impl AudioEngine {
         Err("WASAPI audio is only available on Windows".to_owned())
     }
 
-    pub fn play_test_tone(_output_id: String) -> Result<(), String> {
+    pub fn play_test_tone(_output_id: String, _profile: BufferProfile) -> Result<(), String> {
         Err("WASAPI audio is only available on Windows".to_owned())
     }
 
@@ -28,6 +29,10 @@ impl AudioEngine {
 
     pub fn runtime_error(&self) -> Option<String> {
         None
+    }
+
+    pub fn latency(&self) -> LatencyInfo {
+        LatencyInfo::default()
     }
 
     pub fn stop(&mut self) {}

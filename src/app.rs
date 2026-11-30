@@ -1,5 +1,5 @@
-use crate::audio::{AudioEngine, DeviceInfo};
-use crate::settings::{BandSettings, Settings};
+use crate::audio::{AudioEngine, DeviceInfo, LatencyInfo};
+use crate::settings::{BandSettings, BufferProfile, Settings};
 use eframe::egui;
 
 pub struct StepifyApp {
@@ -10,6 +10,7 @@ pub struct StepifyApp {
     status: String,
     capture_devices: Vec<DeviceInfo>,
     render_devices: Vec<DeviceInfo>,
+    latency: LatencyInfo,
 }
 
 impl StepifyApp {
@@ -22,6 +23,7 @@ impl StepifyApp {
             status: "Stopped".to_owned(),
             capture_devices: Vec::new(),
             render_devices: Vec::new(),
+            latency: LatencyInfo::default(),
         };
         app.refresh_devices();
         app
@@ -147,6 +149,28 @@ impl StepifyApp {
         .inner
     }
 
+    fn ui_buffer_profile(ui: &mut egui::Ui, value: &mut BufferProfile) -> bool {
+        let mut index = BufferProfile::ALL
+            .iter()
+            .position(|profile| profile == value)
+            .unwrap_or(1);
+        let response = egui::ComboBox::from_label("Buffer profile")
+            .selected_text(value.label())
+            .show_index(ui, &mut index, BufferProfile::ALL.len(), |i| {
+                BufferProfile::ALL[i].label()
+            });
+        let changed = response.changed();
+        response.on_hover_ui(|ui| {
+            ui.set_max_width(280.0);
+            ui.label(value.help());
+        });
+        if changed {
+            *value = BufferProfile::ALL[index];
+            return true;
+        }
+        false
+    }
+
     fn ui_band(ui: &mut egui::Ui, name: &str, band: &mut BandSettings) -> bool {
         let mut changed = false;
         ui.group(|ui| {
@@ -188,7 +212,10 @@ impl StepifyApp {
             }
             if ui.button("Play test tone").clicked() {
                 self.stop();
-                match AudioEngine::play_test_tone(self.settings.output_device_id.clone()) {
+                match AudioEngine::play_test_tone(
+                    self.settings.output_device_id.clone(),
+                    self.settings.buffer_profile,
+                ) {
                     Ok(()) => self.status = "Playing 2-second test tone".to_owned(),
                     Err(error) => {
                         self.status = "Test tone failed".to_owned();
@@ -234,11 +261,12 @@ impl StepifyApp {
             &self.render_devices,
             "Where the processed sound is sent. Select your physical headphones. Never select CABLE Input here or you will create a feedback loop.",
         );
-        if input_changed || output_changed {
+        let profile_changed = Self::ui_buffer_profile(ui, &mut self.settings.buffer_profile);
+        if input_changed || output_changed || profile_changed {
             self.settings.save();
             if self.engine.is_some() {
-                // Device ids are only used when streams are opened, so a device
-                // change requires reopening both streams.
+                // Device ids and buffer duration are only used when streams are
+                // opened, so these changes require reopening both streams.
                 self.start();
             }
         }
@@ -302,6 +330,29 @@ impl StepifyApp {
         if changed {
             self.apply();
         }
+
+        ui.separator();
+        ui.heading("Latency");
+        if self.engine.is_some() {
+            ui.horizontal(|ui| {
+                ui.label(format!(
+                    "Estimated added: ~{:.0} ms",
+                    self.latency.typical_added_ms
+                ));
+                Self::help(
+                    ui,
+                    "Estimate = capture buffer + render buffer + roughly one processing block of queued audio. It does not include YouTube/network buffering, display desync, or Bluetooth latency.",
+                );
+            });
+            ui.label(format!(
+                "Capture buffer {:.1} ms · render buffer {:.1} ms · worst case ~{:.0} ms",
+                self.latency.capture_buffer_ms,
+                self.latency.render_buffer_ms,
+                self.latency.worst_case_added_ms
+            ));
+        } else {
+            ui.label("Start audio to measure the negotiated WASAPI buffers.");
+        }
     }
 }
 
@@ -309,6 +360,7 @@ impl eframe::App for StepifyApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(engine) = &self.engine {
             self.runtime_error = engine.runtime_error();
+            self.latency = engine.latency();
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
