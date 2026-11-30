@@ -121,6 +121,7 @@ popover explaining what the control does and how to tune it.
 | **Processing enabled** | Turns all EQ, compression, and gain on or off. Off passes audio through unchanged. |
 | **Buffer profile** | Low latency (~3–10 ms), Normal (~10–50 ms), or Stable (~30–100 ms). Lower means less delay but more chance of dropouts. Changing it reopens the audio streams. |
 | **High-pass Hz** | Cuts everything below this frequency. Raise it to remove rumble and controller vibration; too high thins bass and footstep body. |
+| **Low-pass Hz** | Cuts everything above this frequency. Lower it to dull grenade ringing and harsh treble; 20 kHz is off. Set too low, it removes footstep and gunfire detail. |
 | **Band 1/2/3 – Hz** | Center frequency of the EQ band. Footsteps usually live between 1.5–8 kHz. |
 | **Band 1/2/3 – Q** | Width of the boost/cut. Low Q affects a wide range; high Q affects a narrow slice and can sound ringy. |
 | **Band 1/2/3 – Gain dB** | Positive values boost, negative values cut. Around ±6 dB is already a strong change. |

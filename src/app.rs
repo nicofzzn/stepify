@@ -294,6 +294,13 @@ impl StepifyApp {
                 .text("High-pass Hz"),
             "Cuts everything below this frequency. Raise it to remove rumble, fan noise, and controller vibration. Too high makes bass and the body of footsteps thin.",
         );
+        changed |= Self::slider_with_help(
+            ui,
+            egui::Slider::new(&mut self.settings.lowpass_hz, 3_000.0..=20_000.0)
+                .logarithmic(true)
+                .text("Low-pass Hz"),
+            "Cuts everything above this frequency. Lower it to dull post-explosion ringing and harsh treble, but it also removes footstep and gunfire detail. 20 kHz is effectively off.",
+        );
         changed |= Self::ui_band(ui, "Band 1", &mut self.settings.bands[0]);
         changed |= Self::ui_band(ui, "Band 2", &mut self.settings.bands[1]);
         changed |= Self::ui_band(ui, "Band 3", &mut self.settings.bands[2]);

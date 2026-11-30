@@ -60,6 +60,10 @@ fn default_knee_db() -> f32 {
     6.0
 }
 
+fn default_lowpass_hz() -> f32 {
+    20_000.0
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CompressorSettings {
     /// Level above which gain reduction starts, in dBFS.
@@ -82,6 +86,10 @@ pub struct Settings {
     pub output_device_id: String,
     pub enabled: bool,
     pub highpass_hz: f32,
+    /// Cut everything above this frequency. 20 kHz is effectively off.
+    /// Defaults to 20 kHz for older settings files.
+    #[serde(default = "default_lowpass_hz")]
+    pub lowpass_hz: f32,
     pub bands: [BandSettings; 3],
     pub compressor: CompressorSettings,
     /// Gain applied after compression, in dB.
@@ -104,6 +112,7 @@ impl Settings {
             output_device_id: String::new(),
             enabled: true,
             highpass_hz: 40.0,
+            lowpass_hz: 20_000.0,
             bands: [
                 BandSettings {
                     frequency: 3000.0,
@@ -235,6 +244,13 @@ mod tests {
     fn presets_are_distinct() {
         assert!(Settings::preset_flat() != Settings::preset_footsteps());
         assert!(Settings::preset_loudness() != Settings::preset_footsteps());
+    }
+
+    #[test]
+    fn lowpass_is_off_by_default() {
+        assert_eq!(Settings::preset_flat().lowpass_hz, 20_000.0);
+        assert_eq!(Settings::preset_loudness().lowpass_hz, 20_000.0);
+        assert_eq!(Settings::preset_footsteps().lowpass_hz, 20_000.0);
     }
 
     #[test]

@@ -122,11 +122,18 @@ fn build_filters(settings: &Settings) -> Box<dyn AudioUnit> {
     let left = highpass_hz(settings.highpass_hz, 0.707)
         >> bell_hz(b[0].frequency, b[0].q, gains[0])
         >> bell_hz(b[1].frequency, b[1].q, gains[1])
-        >> bell_hz(b[2].frequency, b[2].q, gains[2]);
+        >> bell_hz(b[2].frequency, b[2].q, gains[2])
+        // Two cascaded 12 dB/oct sections give a steeper 24 dB/oct roll-off,
+        // which removes post-explosion treble without reaching as far down into
+        // the footstep range. Placed after the bells so they cannot re-add it.
+        >> lowpass_hz(settings.lowpass_hz, 0.707)
+        >> lowpass_hz(settings.lowpass_hz, 0.707);
     let right = highpass_hz(settings.highpass_hz, 0.707)
         >> bell_hz(b[0].frequency, b[0].q, gains[0])
         >> bell_hz(b[1].frequency, b[1].q, gains[1])
-        >> bell_hz(b[2].frequency, b[2].q, gains[2]);
+        >> bell_hz(b[2].frequency, b[2].q, gains[2])
+        >> lowpass_hz(settings.lowpass_hz, 0.707)
+        >> lowpass_hz(settings.lowpass_hz, 0.707);
     // `|` stacks the two mono chains into one stereo node (2 in, 2 out).
     let mut unit: Box<dyn AudioUnit> = Box::new(left | right);
     unit.set_sample_rate(SAMPLE_RATE as f64);
@@ -310,6 +317,35 @@ mod tests {
         assert_eq!(
             gain_reduction_db(threshold - 1.0, threshold, 0.0, ratio),
             0.0
+        );
+    }
+
+    #[test]
+    fn lowpass_attenuates_highs() {
+        fn sine_peak(settings: &Settings, frequency: f32) -> f32 {
+            let mut processor = Processor::new(settings);
+            let mut peak = 0.0_f32;
+            for sample in 0..SAMPLE_RATE / 5 {
+                let phase =
+                    2.0 * std::f32::consts::PI * frequency * sample as f32 / SAMPLE_RATE as f32;
+                let value = 0.25 * phase.sin();
+                let (mut left, mut right) = (value, value);
+                processor.process_stereo(&mut left, &mut right);
+                if sample > SAMPLE_RATE / 20 {
+                    peak = peak.max(left.abs()).max(right.abs());
+                }
+            }
+            peak
+        }
+
+        let mut settings = Settings::preset_flat();
+        settings.lowpass_hz = 4_000.0;
+        let low = sine_peak(&settings, 1_000.0);
+        let high = sine_peak(&settings, 12_000.0);
+        assert!(low > 0.2, "1 kHz sine was attenuated to {low}");
+        assert!(
+            high < low * 0.1,
+            "12 kHz sine ({high}) was not attenuated relative to 1 kHz ({low})"
         );
     }
 
