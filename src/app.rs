@@ -1,5 +1,4 @@
 use crate::audio::{AudioEngine, DeviceInfo};
-use crate::dsp::Meters;
 use crate::settings::{BandSettings, Settings};
 use eframe::egui;
 
@@ -11,7 +10,6 @@ pub struct StepifyApp {
     status: String,
     capture_devices: Vec<DeviceInfo>,
     render_devices: Vec<DeviceInfo>,
-    meters: Meters,
 }
 
 impl StepifyApp {
@@ -24,7 +22,6 @@ impl StepifyApp {
             status: "Stopped".to_owned(),
             capture_devices: Vec::new(),
             render_devices: Vec::new(),
-            meters: Meters::default(),
         };
         app.refresh_devices();
         app
@@ -89,10 +86,11 @@ impl StepifyApp {
         label: &str,
         value: &mut String,
         devices: &[DeviceInfo],
+        help: &str,
     ) -> bool {
         let mut selected = value.clone();
         let mut device_clicked = false;
-        egui::ComboBox::from_label(label)
+        let response = egui::ComboBox::from_label(label)
             .width(320.0)
             .selected_text(if selected.is_empty() {
                 "Default device".to_owned()
@@ -118,6 +116,10 @@ impl StepifyApp {
                         .clicked();
                 }
             });
+        response.response.on_hover_ui(|ui| {
+            ui.set_max_width(280.0);
+            ui.label(help);
+        });
 
         if device_clicked && selected != *value {
             *value = selected;
@@ -126,38 +128,50 @@ impl StepifyApp {
         false
     }
 
+    /// Small hover popover with a short explanation of a control.
+    fn help(ui: &mut egui::Ui, text: &str) {
+        ui.label(egui::RichText::new("(?)").weak())
+            .on_hover_ui(|ui| {
+                ui.set_max_width(280.0);
+                ui.label(text);
+            });
+    }
+
+    /// Slider plus a hover popover describing how changing it affects audio.
+    fn slider_with_help(ui: &mut egui::Ui, slider: egui::Slider<'_>, help: &str) -> bool {
+        ui.horizontal(|ui| {
+            let changed = ui.add(slider).changed();
+            Self::help(ui, help);
+            changed
+        })
+        .inner
+    }
+
     fn ui_band(ui: &mut egui::Ui, name: &str, band: &mut BandSettings) -> bool {
         let mut changed = false;
         ui.group(|ui| {
             ui.strong(name);
-            changed |= ui
-                .add(
-                    egui::Slider::new(&mut band.frequency, 20.0..=16_000.0)
-                        .logarithmic(true)
-                        .text("Hz"),
-                )
-                .changed();
-            changed |= ui
-                .add(egui::Slider::new(&mut band.q, 0.2..=8.0).text("Q"))
-                .changed();
-            changed |= ui
-                .add(egui::Slider::new(&mut band.gain_db, -18.0..=18.0).text("Gain dB"))
-                .changed();
+            changed |= Self::slider_with_help(
+                ui,
+                egui::Slider::new(&mut band.frequency, 20.0..=16_000.0)
+                    .logarithmic(true)
+                    .text("Hz"),
+                "Center frequency of this EQ band. Footsteps usually live between 1.5–8 kHz: 2.4 kHz for the initial attack, 4.5 kHz for detail, and 7.5 kHz for crispness.",
+            );
+            changed |= Self::slider_with_help(
+                ui,
+                egui::Slider::new(&mut band.q, 0.2..=8.0).text("Q"),
+                "Width of the boost or cut. Low Q affects a wide range of frequencies; high Q affects a narrow slice. Narrow boosts can sound ringy or unnatural.",
+            );
+            changed |= Self::slider_with_help(
+                ui,
+                egui::Slider::new(&mut band.gain_db, -18.0..=18.0).text("Gain dB"),
+                "Positive values boost this frequency range, negative values cut it. Around ±6 dB is already a strong change; start small and increase gradually.",
+            );
         });
         changed
     }
-}
-
-impl eframe::App for StepifyApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if let Some(engine) = &self.engine {
-            self.meters = engine.meters();
-            self.runtime_error = engine.runtime_error();
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        }
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui_contents(&mut self, ui: &mut egui::Ui) {
         ui.heading("Stepify");
         ui.label("System-wide loudness equalization and footstep EQ");
         ui.separator();
@@ -194,20 +208,31 @@ impl eframe::App for StepifyApp {
 
         ui.separator();
         let mut changed = ui
-            .checkbox(&mut self.settings.enabled, "Processing enabled")
-            .changed();
+            .horizontal(|ui| {
+                let changed = ui
+                    .checkbox(&mut self.settings.enabled, "Processing enabled")
+                    .changed();
+                Self::help(
+                    ui,
+                    "Turns all EQ, compression, and gain on or off. When off, audio passes through unchanged.",
+                );
+                changed
+            })
+            .inner;
 
         let input_changed = Self::ui_device(
             ui,
             "Input (VB-CABLE Output)",
             &mut self.settings.input_device_id,
             &self.capture_devices,
+            "Where Stepify listens. Select the recording side of the virtual cable (usually CABLE Output). Leave on Default device to auto-detect it.",
         );
         let output_changed = Self::ui_device(
             ui,
             "Output (headphones)",
             &mut self.settings.output_device_id,
             &self.render_devices,
+            "Where the processed sound is sent. Select your physical headphones. Never select CABLE Input here or you will create a feedback loop.",
         );
         if input_changed || output_changed {
             self.settings.save();
@@ -234,13 +259,13 @@ impl eframe::App for StepifyApp {
 
         ui.separator();
         ui.heading("Filters");
-        changed |= ui
-            .add(
-                egui::Slider::new(&mut self.settings.highpass_hz, 20.0..=500.0)
-                    .logarithmic(true)
-                    .text("High-pass Hz"),
-            )
-            .changed();
+        changed |= Self::slider_with_help(
+            ui,
+            egui::Slider::new(&mut self.settings.highpass_hz, 20.0..=500.0)
+                .logarithmic(true)
+                .text("High-pass Hz"),
+            "Cuts everything below this frequency. Raise it to remove rumble, fan noise, and controller vibration. Too high makes bass and the body of footsteps thin.",
+        );
         changed |= Self::ui_band(ui, "Band 1", &mut self.settings.bands[0]);
         changed |= Self::ui_band(ui, "Band 2", &mut self.settings.bands[1]);
         changed |= Self::ui_band(ui, "Band 3", &mut self.settings.bands[2]);
@@ -248,50 +273,51 @@ impl eframe::App for StepifyApp {
         ui.separator();
         ui.heading("Loudness equalizer");
         let compressor = &mut self.settings.compressor;
-        changed |= ui
-            .add(egui::Slider::new(&mut compressor.threshold_db, -60.0..=0.0).text("Threshold dB"))
-            .changed();
-        changed |= ui
-            .add(egui::Slider::new(&mut compressor.ratio, 1.0..=12.0).text("Ratio"))
-            .changed();
-        changed |= ui
-            .add(egui::Slider::new(&mut compressor.attack_ms, 0.5..=100.0).text("Attack ms"))
-            .changed();
-        changed |= ui
-            .add(egui::Slider::new(&mut compressor.release_ms, 20.0..=1000.0).text("Release ms"))
-            .changed();
-        changed |= ui
-            .add(
-                egui::Slider::new(&mut self.settings.makeup_gain_db, -12.0..=24.0)
-                    .text("Makeup dB"),
-            )
-            .changed();
+        changed |= Self::slider_with_help(
+            ui,
+            egui::Slider::new(&mut compressor.threshold_db, -60.0..=0.0).text("Threshold dB"),
+            "Level where compression begins. Lower values compress more of the audio; higher values only catch loud peaks.",
+        );
+        changed |= Self::slider_with_help(
+            ui,
+            egui::Slider::new(&mut compressor.ratio, 1.0..=12.0).text("Ratio"),
+            "How much compression is applied above the threshold. 1:1 is no compression; 4:1 turns every 4 dB over the threshold into 1 dB of output.",
+        );
+        changed |= Self::slider_with_help(
+            ui,
+            egui::Slider::new(&mut compressor.attack_ms, 0.5..=100.0).text("Attack ms"),
+            "How quickly compression reacts to a loud sound. Short values catch sudden footsteps but can 'pump'; longer values sound smoother.",
+        );
+        changed |= Self::slider_with_help(
+            ui,
+            egui::Slider::new(&mut compressor.release_ms, 20.0..=1000.0).text("Release ms"),
+            "How quickly compression lets go after a loud sound. Short values can pump; longer values keep quiet details raised for longer.",
+        );
+        changed |= Self::slider_with_help(
+            ui,
+            egui::Slider::new(&mut self.settings.makeup_gain_db, -12.0..=24.0).text("Makeup dB"),
+            "Gain added after compression to restore overall loudness. More makeup makes quiet parts easier to hear, but also raises room noise and can clip.",
+        );
 
         if changed {
             self.apply();
         }
+    }
+}
 
-        ui.separator();
-        ui.heading("Meters");
-        let dbfs = |peak: f32| 20.0 * peak.max(1e-6).log10();
-        ui.label(format!("Input: {:.1} dBFS", dbfs(self.meters.input_peak)));
-        ui.label(format!(
-            "After filters: {:.1} dBFS",
-            dbfs(self.meters.filtered_peak)
-        ));
-        ui.label(format!(
-            "After compressor: {:.1} dBFS",
-            dbfs(self.meters.compressor_peak)
-        ));
-        ui.label(format!("Output: {:.1} dBFS", dbfs(self.meters.output_peak)));
-        ui.label(format!(
-            "Gain reduction: {:.1} dB",
-            self.meters.gain_reduction_db
-        ));
-        ui.label(format!("Buffer underruns: {}", self.meters.underruns));
-        ui.label(format!(
-            "Frames processed: {} in / {} out ({} silent)",
-            self.meters.input_frames, self.meters.output_frames, self.meters.silent_frames
-        ));
+impl eframe::App for StepifyApp {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(engine) = &self.engine {
+            self.runtime_error = engine.runtime_error();
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::CentralPanel::default().show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| self.ui_contents(ui));
+        });
     }
 }

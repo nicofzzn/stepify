@@ -42,9 +42,6 @@ struct Shared {
     generation: AtomicU64,
     meters: Mutex<Meters>,
     underruns: AtomicU32,
-    input_frames: AtomicU64,
-    output_frames: AtomicU64,
-    silent_frames: AtomicU64,
     runtime_error: RwLock<Option<String>>,
 }
 
@@ -55,9 +52,6 @@ impl Shared {
             generation: AtomicU64::new(0),
             meters: Mutex::new(Meters::default()),
             underruns: AtomicU32::new(0),
-            input_frames: AtomicU64::new(0),
-            output_frames: AtomicU64::new(0),
-            silent_frames: AtomicU64::new(0),
             runtime_error: RwLock::new(None),
         }
     }
@@ -170,13 +164,7 @@ impl AudioEngine {
         let capture_thread = thread::Builder::new()
             .name("stepify-capture".to_owned())
             .spawn(move || {
-                if let Err(error) = capture_loop(
-                    input_id,
-                    producer,
-                    capture_tx,
-                    &capture_stop,
-                    &capture_shared,
-                ) {
+                if let Err(error) = capture_loop(input_id, producer, capture_tx, &capture_stop) {
                     report_runtime_error(&capture_shared, &format!("Capture: {error}"));
                     capture_stop.store(true, Ordering::Relaxed);
                 }
@@ -246,9 +234,6 @@ impl AudioEngine {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         meters.underruns = self.shared.underruns.load(Ordering::Relaxed);
-        meters.input_frames = self.shared.input_frames.load(Ordering::Relaxed);
-        meters.output_frames = self.shared.output_frames.load(Ordering::Relaxed);
-        meters.silent_frames = self.shared.silent_frames.load(Ordering::Relaxed);
         meters
     }
 
@@ -421,7 +406,6 @@ fn capture_loop(
     mut producer: HeapProd<Frame>,
     ready: ReadySender,
     stop: &AtomicBool,
-    shared: &Shared,
 ) -> Result<(), String> {
     let _ = wasapi::initialize_mta();
     let setup = open_stream(Direction::Capture, &device_id);
@@ -453,16 +437,12 @@ fn capture_loop(
                     raw.len() / BYTES_PER_FRAME
                 ));
             }
-            let mut pushed = 0_u64;
             for index in 0..frames {
                 let offset = index * BYTES_PER_FRAME;
                 let left = f32::from_le_bytes(raw[offset..offset + 4].try_into().unwrap());
                 let right = f32::from_le_bytes(raw[offset + 4..offset + 8].try_into().unwrap());
-                if producer.try_push(Frame { left, right }).is_ok() {
-                    pushed += 1;
-                }
+                let _ = producer.try_push(Frame { left, right });
             }
-            shared.input_frames.fetch_add(pushed, Ordering::Relaxed);
         }
     }
 
@@ -528,7 +508,7 @@ fn render_loop(
         }
 
         let byte_count = block * BYTES_PER_FRAME;
-        let mut silent = 0_u64;
+        let mut silent = 0_u32;
         for index in 0..block {
             let offset = index * BYTES_PER_FRAME;
             if let Some(frame) = consumer.try_pop() {
@@ -544,11 +524,7 @@ fn render_loop(
                 raw[offset..offset + 8].fill(0);
             }
         }
-        shared.underruns.fetch_add(silent as u32, Ordering::Relaxed);
-        shared
-            .output_frames
-            .fetch_add(block as u64, Ordering::Relaxed);
-        shared.silent_frames.fetch_add(silent, Ordering::Relaxed);
+        shared.underruns.fetch_add(silent, Ordering::Relaxed);
         wasapi!(render.write_to_device(&raw[..byte_count], None));
 
         let source = processor.meters();
@@ -557,8 +533,6 @@ fn render_loop(
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         meters.input_peak = source.input_peak;
-        meters.filtered_peak = source.filtered_peak;
-        meters.compressor_peak = source.compressor_peak;
         meters.output_peak = source.output_peak;
         meters.gain_reduction_db = source.gain_reduction_db;
     }
