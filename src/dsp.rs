@@ -101,14 +101,21 @@ pub fn soft_clip(sample: f32) -> f32 {
 
 fn build_filters(settings: &Settings) -> Box<dyn AudioUnit> {
     let b = &settings.bands;
+    // `fundsp::bell_hz` takes a *linear amplitude gain*, not decibels.
+    // Passing 0.0 for a 0 dB band would multiply the signal by zero.
+    let gains = [
+        db_to_linear(b[0].gain_db),
+        db_to_linear(b[1].gain_db),
+        db_to_linear(b[2].gain_db),
+    ];
     let left = highpass_hz(settings.highpass_hz, 0.707)
-        >> bell_hz(b[0].frequency, b[0].q, b[0].gain_db)
-        >> bell_hz(b[1].frequency, b[1].q, b[1].gain_db)
-        >> bell_hz(b[2].frequency, b[2].q, b[2].gain_db);
+        >> bell_hz(b[0].frequency, b[0].q, gains[0])
+        >> bell_hz(b[1].frequency, b[1].q, gains[1])
+        >> bell_hz(b[2].frequency, b[2].q, gains[2]);
     let right = highpass_hz(settings.highpass_hz, 0.707)
-        >> bell_hz(b[0].frequency, b[0].q, b[0].gain_db)
-        >> bell_hz(b[1].frequency, b[1].q, b[1].gain_db)
-        >> bell_hz(b[2].frequency, b[2].q, b[2].gain_db);
+        >> bell_hz(b[0].frequency, b[0].q, gains[0])
+        >> bell_hz(b[1].frequency, b[1].q, gains[1])
+        >> bell_hz(b[2].frequency, b[2].q, gains[2]);
     // `|` stacks the two mono chains into one stereo node (2 in, 2 out).
     let mut unit: Box<dyn AudioUnit> = Box::new(left | right);
     unit.set_sample_rate(SAMPLE_RATE as f64);
@@ -233,6 +240,20 @@ mod tests {
             "output meter stayed at {}",
             processor.meters().output_peak
         );
+    }
+
+    #[test]
+    fn flat_preset_passes_audio() {
+        let mut processor = Processor::new(&Settings::preset_flat());
+        let mut peak = 0.0_f32;
+        for sample in 0..SAMPLE_RATE / 10 {
+            let phase = 2.0 * std::f32::consts::PI * 1000.0 * sample as f32 / SAMPLE_RATE as f32;
+            let value = 0.1 * phase.sin();
+            let (mut left, mut right) = (value, value);
+            processor.process_stereo(&mut left, &mut right);
+            peak = peak.max(left.abs()).max(right.abs());
+        }
+        assert!(peak > 0.08, "flat preset attenuated the signal to {peak}");
     }
 
     #[test]
