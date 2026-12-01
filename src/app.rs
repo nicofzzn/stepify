@@ -365,6 +365,11 @@ impl StepifyApp {
         } else {
             ui.label("Start audio to measure the negotiated WASAPI buffers.");
         }
+
+        ui.separator();
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            ui.small(format!("v{}", env!("CARGO_PKG_VERSION")));
+        });
     }
 }
 
